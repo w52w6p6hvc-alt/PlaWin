@@ -1,0 +1,205 @@
+
+name: WinMobi All-in-One Android
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_API: 35
+  NDK_VERSION: 27.2.12479018
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git curl wget unzip zip \
+            build-essential cmake ninja-build \
+            gcc g++ clang lld \
+            pkg-config python3 \
+            flex bison gettext \
+            autoconf automake libtool \
+            mingw-w64 nasm \
+            libx11-dev libxext-dev \
+            libfreetype6-dev libfontconfig1-dev \
+            libvulkan-dev glslang-tools
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: |
+          sdkmanager --licenses || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;${NDK_VERSION}"
+
+      - name: Download Wine source
+        run: |
+          git clone --depth 1 \
+            https://github.com/wine-mirror/wine.git \
+            external/wine
+
+      - name: Download Box64
+        run: |
+          git clone --depth 1 \
+            https://github.com/ptitSeb/box64.git \
+            external/box64
+
+      - name: Download Box86
+        run: |
+          git clone --depth 1 \
+            https://github.com/ptitSeb/box86.git \
+            external/box86
+
+      - name: Download DXVK
+        run: |
+          git clone --depth 1 \
+            https://github.com/doitsujin/dxvk.git \
+            external/dxvk
+
+      - name: Prepare Android project
+        run: |
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/java/com/winmobi/app
+          mkdir -p app/src/main/res/values
+
+          if [ ! -f settings.gradle ]; then
+            echo "rootProject.name='WinMobi'" > settings.gradle
+            echo "include ':app'" >> settings.gradle
+          fi
+
+          if [ ! -f build.gradle ]; then
+            echo "plugins { id 'com.android.application' version '8.7.3' apply false }" > build.gradle
+          fi
+
+          if [ ! -f gradle.properties ]; then
+            echo "org.gradle.jvmargs=-Xmx4g" > gradle.properties
+          fi
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.winmobi.app'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.winmobi.app'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+                  ndk {
+                      abiFilters 'arm64-v8a'
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+              <application
+                  android:theme="@android:style/Theme.Material.NoActionBar"
+                  android:label="WinMobi"
+                  android:allowBackup="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/winmobi/app/MainActivity.java <<'EOF'
+          package com.winmobi.app;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.graphics.Color;
+          import android.view.Gravity;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              @Override
+              public void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(1);
+                  root.setPadding(24,40,24,24);
+                  root.setBackgroundColor(Color.rgb(20,22,30));
+
+                  TextView title = new TextView(this);
+                  title.setText("WinMobi");
+                  title.setTextSize(32);
+                  title.setTextColor(Color.WHITE);
+                  root.addView(title);
+
+                  TextView status = new TextView(this);
+                  status.setText("Windows on Android");
+                  status.setTextColor(Color.LTGRAY);
+                  root.addView(status);
+
+                  Button exe = new Button(this);
+                  exe.setText("Select Windows EXE");
+                  exe.setOnClickListener(v -> {
+                      android.content.Intent i =
+                          new android.content.Intent(
+                              android.content.Intent.ACTION_OPEN_DOCUMENT);
+                      i.setType("*/*");
+                      startActivityForResult(i, 1);
+                  });
+                  root.addView(exe);
+
+                  TextView info = new TextView(this);
+                  info.setText("\\nWine runtime must be integrated to execute EXE files.");
+                  info.setTextColor(Color.LTGRAY);
+                  root.addView(info);
+
+                  setContentView(root);
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          gradle assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinMobi-Android
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
